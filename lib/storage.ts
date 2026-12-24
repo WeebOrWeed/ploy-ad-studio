@@ -131,7 +131,7 @@ export function toClient(campaign: Campaign): ClientCampaign {
 }
 
 export function summarize(campaign: Campaign): CampaignSummary {
-  const latest = campaign.variants.at(-1);
+  const latest = campaign.variants.find((variant) => variant.id === campaign.approvedId) ?? campaign.variants.at(-1);
   return {
     id: campaign.id, url: campaign.url, domain: campaign.domain, mode: campaign.mode,
     stage: campaign.stage, updatedAt: campaign.updatedAt,

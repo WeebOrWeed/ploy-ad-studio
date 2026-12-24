@@ -35,7 +35,7 @@ function plain(html: string) {
   return load(html).text().replace(/\s+/g, " ").trim();
 }
 
-async function scrape(url: URL, withBranding: boolean): Promise<FirePage> {
+async function scrape(url: URL, withBranding: boolean, retry = true): Promise<FirePage> {
   await publicAddress(url);
   const formats = ["markdown", "rawHtml", "links", ...(withBranding ? ["branding"] : [])];
   const response = await fetch("https://api.firecrawl.dev/v2/scrape", {
@@ -47,6 +47,14 @@ async function scrape(url: URL, withBranding: boolean): Promise<FirePage> {
   if (!response.ok) {
     if (response.status === 401 || response.status === 402) {
       throw new Error("Firecrawl could not authenticate or has no credits. Check its API key and usage.");
+    }
+    if (response.status === 429) {
+      const wait = Number(response.headers.get("retry-after") || 2);
+      if (retry && wait > 0 && wait <= 8) {
+        await new Promise((resolve) => setTimeout(resolve, wait * 1000));
+        return scrape(url, withBranding, false);
+      }
+      throw new Error("Firecrawl is rate limiting requests. Wait a minute, then retry the research stage.");
     }
     throw new Error("Firecrawl could not read this page. Try a direct product URL or retry shortly.");
   }
