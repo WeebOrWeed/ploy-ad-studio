@@ -1,10 +1,10 @@
-import { generateText, Output } from "ai";
+import { generateImage, generateText, Output } from "ai";
 import { z } from "zod";
 import { readAsset } from "./storage";
 import type { Brand, Campaign, Concept } from "./types";
 
 const model = process.env.AI_TEXT_MODEL || "google/gemini-2.5-flash";
-const imageModel = process.env.AI_IMAGE_MODEL || "google/gemini-2.5-flash-image";
+const imageModel = process.env.AI_IMAGE_MODEL || "bfl/flux-kontext-pro";
 const brandSchema = z.object({
   name: z.string(),
   productLine: z.string(),
@@ -80,21 +80,19 @@ export async function planConcept(campaign: Campaign): Promise<Concept> {
 
 export async function generateBackground(campaign: Campaign, productKey: string): Promise<Buffer> {
   const photo = await readAsset(productKey);
-  const result = await generateText({
+  const result = await generateImage({
     model: imageModel, maxRetries: 0, abortSignal: AbortSignal.timeout(95000),
-    messages: [{ role: "user", content: [
-      { type: "image", image: photo, mediaType: "image/jpeg" },
-      { type: "text", text: [
-        "Generate exactly one vertical 9:16 premium ecommerce campaign BACKDROP. Match the colors, mood and lighting of the attached source photo.",
+    aspectRatio: "9:16",
+    prompt: {
+      images: [photo],
+      text: [
+        "Replace the reference photo with one vertical 9:16 premium ecommerce campaign backdrop. Use the photo as reference for color, mood, and lighting only.",
         "The original product photo will be laid over the center as a large inset. Build visual interest around the outer edges and leave the top and bottom calm for copy.",
-        "Do not render products, people, text, lettering, logos, labels, or graphic layouts. Make an atmospheric, photographic full-bleed texture and light study.",
+        "Show only atmospheric photographic textures and light. The scene is empty of objects, people, type, and logos.",
         "Art direction: " + campaign.concept?.scene,
         "Brand palette: " + campaign.brand?.colors.join(", "),
-      ].join("\n") },
-    ] }],
-    providerOptions: { google: { responseModalities: ["IMAGE"], imageConfig: { aspectRatio: "9:16" } } },
+      ].join("\n"),
+    },
   });
-  const file = result.files.find((item) => item.mediaType.startsWith("image/"));
-  if (!file) throw new Error("The image model returned no background. Retry this stage or render with the studio background.");
-  return Buffer.from(file.uint8Array);
+  return Buffer.from(result.image.uint8Array);
 }
