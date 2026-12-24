@@ -6,7 +6,7 @@ import { writeAsset } from "./storage";
 import type { Asset, Brand, Campaign, Product } from "./types";
 
 type FirePage = {
-  rawHtml?: string; markdown?: string; links?: string[];
+  rawHtml?: string; markdown?: string; links?: string[]; screenshot?: string;
   metadata?: { title?: string; description?: string; sourceURL?: string; url?: string; statusCode?: number };
   branding?: { brandName?: string; logo?: string; colors?: Record<string, string>; logos?: { url: string }[] };
 };
@@ -17,6 +17,7 @@ const IMAGE_LIMIT = 200;
 const PRODUCT_ROUTE = /\/(products?|p|shop)\/[^/]+/i;
 const CATALOG_ROUTE = /\/(collections?|catalog|shop)(?:\/|$)/i;
 const ABOUT_ROUTE = /\/(pages\/)?(about[^/]*|our-story)(?:\/|$)/i;
+const SCREENSHOT_FORMAT = { type: "screenshot", viewport: { width: 1200, height: 1250 }, format: "jpeg", quality: 89 };
 
 function hostedUrl(value: string, base: URL): URL | undefined {
   try { return storeUrl(new URL(value, base).href); }
@@ -35,13 +36,13 @@ function plain(html: string) {
   return load(html).text().replace(/\s+/g, " ").trim();
 }
 
-async function scrape(url: URL, withBranding: boolean, retry = true): Promise<FirePage> {
+async function scrape(url: URL, options: { branding?: boolean; screenshot?: boolean }, retry = true): Promise<FirePage> {
   await publicAddress(url);
-  const formats = ["markdown", "rawHtml", "links", ...(withBranding ? ["branding"] : [])];
+  const formats = options.screenshot ? [SCREENSHOT_FORMAT] : ["markdown", "rawHtml", "links", ...(options.branding ? ["branding"] : [])];
   const response = await fetch("https://api.firecrawl.dev/v2/scrape", {
     method: "POST",
     headers: { Authorization: "Bearer " + process.env.FIRECRAWL_API_KEY, "Content-Type": "application/json" },
-    body: JSON.stringify({ url: url.href, formats, onlyMainContent: !withBranding, timeout: 16000 }),
+    body: JSON.stringify({ url: url.href, formats, onlyMainContent: !options.branding && !options.screenshot, timeout: 16000 }),
     signal: AbortSignal.timeout(19000),
   });
   if (!response.ok) {
@@ -52,7 +53,7 @@ async function scrape(url: URL, withBranding: boolean, retry = true): Promise<Fi
       const wait = Number(response.headers.get("retry-after") || 2);
       if (retry && wait > 0 && wait <= 8) {
         await new Promise((resolve) => setTimeout(resolve, wait * 1000));
-        return scrape(url, withBranding, false);
+        return scrape(url, options, false);
       }
       throw new Error("Firecrawl is rate limiting requests. Wait a minute, then retry the research stage.");
     }
@@ -63,6 +64,21 @@ async function scrape(url: URL, withBranding: boolean, retry = true): Promise<Fi
     throw new Error("This store did not return a usable page. Try a direct product URL.");
   }
   return payload.data;
+}
+
+async function captureSite(owner: string, campaignId: string, url: URL): Promise<Asset> {
+  const page = await scrape(url, { screenshot: true });
+  const finalUrl = hostedUrl(page.metadata?.url ?? page.metadata?.sourceURL ?? url.href, url);
+  if (!finalUrl || domainOf(finalUrl) !== domainOf(url) || !page.screenshot) {
+    throw new Error("Firecrawl did not return a screenshot of this page.");
+  }
+  const raw = await getImage(page.screenshot);
+  const image = sharp(raw, { limitInputPixels: 8_000_000 });
+  const { width = 0, height = 0 } = await image.metadata();
+  if (width < 480 || height < 480) throw new Error("The website screenshot is too small for a portrait ad.");
+  const bytes = await image.rotate().jpeg({ quality: 92, mozjpeg: true }).toBuffer();
+  const path = await writeAsset(owner, campaignId, bytes, "jpg");
+  return { id: "site-screenshot", kind: "screenshot", url: finalUrl.href, label: "Public website screenshot", path };
 }
 
 function extract(page: FirePage, url: URL, photos: Map<string, Candidate>, productPages: Product[]) {
@@ -173,7 +189,7 @@ export async function collectStore(owner: string, campaign: Campaign, progress: 
     const initial = attempted === 0;
     attempted += batch.length;
     const result = await Promise.allSettled(batch.map(async ({ url, depth }) => {
-      const page = await scrape(url, depth === 0);
+      const page = await scrape(url, { branding: depth === 0 });
       const finalUrl = hostedUrl(page.metadata?.url ?? page.metadata?.sourceURL ?? url.href, url);
       if (!finalUrl || domainOf(finalUrl) !== domainOf(start)) {
         throw new Error("The URL redirected to another domain. Enter the store’s final URL.");
@@ -227,8 +243,15 @@ export async function collectStore(owner: string, campaign: Campaign, progress: 
     }
   }
 
-  if (!notes.length || !assets.some((item) => item.kind === "photo")) {
-    throw new Error("No usable product photos were found. Try linking directly to a product page with public photos.");
+  if (!notes.length) throw new Error("No public page could be read. Try entering a public page URL.");
+  if (!assets.some((item) => item.kind === "photo")) {
+    progress("No product photos found. Capturing the public website for the creative.");
+    try {
+      assets.push(await captureSite(owner, campaign.id, storeUrl(notes[0].url)));
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : "Try another public page URL.";
+      throw new Error("No product photos were found and the webpage capture failed. " + detail);
+    }
   }
   const ids = new Set(assets.filter((item) => item.kind === "photo").map((item) => item.id));
   const available = products.map((item) => ({ ...item, assetIds: item.assetIds.filter((id) => ids.has(id)) }))

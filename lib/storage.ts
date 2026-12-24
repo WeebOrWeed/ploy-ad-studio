@@ -4,7 +4,7 @@ import { mkdir, readFile, writeFile, readdir, rename } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { seedCampaign, demoId } from "./demo";
-import type { Campaign, CampaignSummary, ClientCampaign } from "./types";
+import { isCreativeAsset, type Campaign, type CampaignSummary, type ClientCampaign } from "./types";
 
 const secret = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
 const db = process.env.SUPABASE_URL && secret
@@ -136,7 +136,7 @@ export function toClient(campaign: Campaign): ClientCampaign {
   void notes; void revision; void lockUntil; void deletedAt;
   return {
     ...fields,
-    assets: fields.assets.filter((item) => item.kind === "photo" || item.kind === "logo")
+    assets: fields.assets.filter((item) => item.kind === "logo" || isCreativeAsset(item))
       .map((item) => ({ ...item, path: item.path ? assetUrl(item.path) : undefined })),
     variants: fields.variants.map((variant) => ({
       ...variant, image: assetUrl(variant.image), background: undefined,

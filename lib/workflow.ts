@@ -6,7 +6,7 @@ import { generateBackground, planConcept, researchBrand } from "./gateway";
 import { domainOf, publicAddress, storeUrl } from "./network";
 import { makeVariant } from "./render";
 import { listCampaigns, liveEnabled, readCampaign, saveCampaign, writeAsset } from "./storage";
-import type { Asset, Campaign, Concept, Stage } from "./types";
+import { isCreativeAsset, type Asset, type Campaign, type Concept, type Stage } from "./types";
 
 const leaseMs = 300_000;
 export const errorText = (error: unknown) => error instanceof Error ? error.message : "Something went wrong. Try again.";
@@ -23,8 +23,8 @@ export async function createCampaign(owner: string, input: string, forceDemo: bo
   if (!demo) await publicAddress(url);
   const previous = !demo ? (await listCampaigns(owner)).find((item) =>
     item.mode === "live" && item.domain === domain && item.brand && item.stage !== "research" &&
-    item.assets.some((asset) => asset.kind === "photo") &&
-    (url.pathname === "/" || item.products.some((product) => new URL(product.url).pathname === url.pathname))) : undefined;
+    item.assets.some(isCreativeAsset) &&
+    (item.url === url.href || url.pathname === "/" || item.products.some((product) => new URL(product.url).pathname === url.pathname))) : undefined;
   const now = new Date().toISOString();
   const campaign: Campaign = {
     id: randomUUID(), url: url.href, domain, mode: demo ? "demo" : "live",
@@ -94,14 +94,14 @@ async function execute(owner: string, campaign: Campaign, progress: (message: st
   const demo = campaign.mode === "demo";
   switch (campaign.stage) {
     case "collect":
-      progress("Reading the storefront and finding product photos");
+      progress("Reading the website and looking for campaign imagery");
       return { ...(demo ? { assets: demoAssets, products: demoProducts, brand: demoBrand } :
         await collectStore(owner, campaign, progress)), stage: "research" };
     case "research":
       progress("Separating product facts from audience and voice signals");
       return { brand: demo ? demoBrand : await researchBrand(campaign), stage: "idea" };
     case "idea": {
-      progress(campaign.pendingFeedback ? "Reworking the creative with your feedback" : "Choosing a selling point and product photo");
+      progress(campaign.pendingFeedback ? "Reworking the creative with your feedback" : "Choosing a selling point and reference image");
       const parent = campaign.variants.find((variant) => variant.id === campaign.parentId);
       const concept = demo ? demoDirection(campaign.pendingFeedback ?? "", parent) : await planConcept(campaign);
       return { concept, stage: "generate" };
@@ -112,8 +112,8 @@ async function execute(owner: string, campaign: Campaign, progress: (message: st
       let background: string | undefined;
       if (!demo && !fallback) {
         const photo = campaign.assets.find((asset) => asset.id === campaign.concept?.photoId)?.path;
-        if (!photo) throw new Error("The chosen product photo is unavailable.");
-        progress("Generating a background with the real product photo as reference");
+        if (!photo) throw new Error("The chosen reference image is unavailable.");
+        progress("Generating a background from the reference image");
         let generated: Buffer;
         try {
           generated = await generateBackground(campaign, photo);

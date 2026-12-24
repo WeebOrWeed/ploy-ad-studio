@@ -1,10 +1,14 @@
 export type Asset = {
   id: string;
-  kind: "page" | "photo" | "logo" | "background" | "ad";
+  kind: "page" | "photo" | "screenshot" | "logo" | "background" | "ad";
   url: string;
   path?: string;
   label: string;
 };
+
+export function isCreativeAsset(asset: Asset) {
+  return asset.kind === "photo" || asset.kind === "screenshot";
+}
 export type Product = {
   id: string;
   name: string;

@@ -3,7 +3,7 @@ import { join } from "node:path";
 import sharp from "sharp";
 import { makePalette } from "./presentation";
 import { readAsset, writeAsset } from "./storage";
-import type { Brand, Campaign, Concept, Variant } from "./types";
+import { isCreativeAsset, type Brand, type Campaign, type Concept, type Variant } from "./types";
 
 export const width = 1080;
 export const height = 1920;
@@ -94,8 +94,8 @@ export async function composeAd(photo: Buffer, brand: Brand, concept: Concept, g
 }
 
 export async function makeVariant(owner: string, campaign: Campaign, concept: Concept, id: string, background?: string): Promise<Variant> {
-  const key = campaign.assets.find((asset) => asset.id === concept.photoId && asset.kind === "photo")?.path;
-  if (!key || !campaign.brand) throw new Error("The product photo or brand kit is missing.");
+  const key = campaign.assets.find((asset) => asset.id === concept.photoId && isCreativeAsset(asset))?.path;
+  if (!key || !campaign.brand) throw new Error("The reference image or brand kit is missing.");
   const [photo, scene] = await Promise.all([readAsset(key), background ? readAsset(background) : undefined]);
   const bytes = await composeAd(photo, campaign.brand, concept, scene);
   const image = await writeAsset(owner, campaign.id, bytes, "jpg");

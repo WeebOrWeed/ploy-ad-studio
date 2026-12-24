@@ -10,7 +10,7 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
 import { demoId, demoUrl, seedCampaign } from "@/lib/demo";
 import { stageNames } from "@/lib/presentation";
-import type { CampaignSummary, ClientCampaign, StudioEvent, Variant } from "@/lib/types";
+import { isCreativeAsset, type CampaignSummary, type ClientCampaign, type StudioEvent, type Variant } from "@/lib/types";
 
 type View = "campaigns" | "campaign" | "brands" | "archive";
 type Dialog = "new" | "edit" | "preview" | null;
@@ -52,12 +52,14 @@ function BrandCard({ campaign, expanded = false, onExpand }: {
 }) {
   const brand = campaign.brand;
   if (!brand) return null;
-  const photos = campaign.assets.filter((item) => item.kind === "photo");
+  const visuals = campaign.assets.filter(isCreativeAsset);
+  const usingScreenshot = visuals.some((item) => item.kind === "screenshot");
   const logo = campaign.assets.find((item) => item.id === brand.logoId);
   return <section className="brand-card" aria-label={brand.name + " brand kit"}>
     <div className="brand-card-top">
       <span className="brand-icon"><Palette size={17} /></span>
-      <div><h3>{brand.name}</h3><p>Brand kit · {photos.length} product {photos.length === 1 ? "photo" : "photos"}</p></div>
+      <div><h3>{brand.name}</h3><p>Brand kit · {usingScreenshot ? "Website screenshot" :
+        visuals.length + " product " + (visuals.length === 1 ? "photo" : "photos")}</p></div>
       {onExpand && <button className="icon-button brand-open" onClick={onExpand} type="button" aria-label="Open brand kit"><ArrowUpRight size={17} /></button>}
     </div>
     <div className="brand-card-data">
@@ -73,10 +75,10 @@ function BrandCard({ campaign, expanded = false, onExpand }: {
         {brand.facts.length ? <ul>{brand.facts.map((item) =>
           <li key={item.text}><a href={item.url} target="_blank" rel="noreferrer">{item.text} <ArrowUpRight size={13} /></a></li>)}</ul>
           : <p>No source-backed claims were recorded.</p>}</div>
-      <div><span className="field-label">Store assets</span>
-        <div className="asset-grid">{photos.filter((photo) => photo.path).map((photo) =>
-          <a key={photo.id} href={photo.url} target="_blank" rel="noreferrer" title={photo.label}>
-            <Image unoptimized width={150} height={150} src={photo.path!} alt={photo.label} /><span>{photo.label}</span>
+      <div><span className="field-label">Creative assets</span>
+        <div className="asset-grid">{visuals.map((visual) => visual.path &&
+          <a key={visual.id} href={visual.url} target="_blank" rel="noreferrer" title={visual.label}>
+            <Image unoptimized width={150} height={150} src={visual.path} alt={visual.label} /><span>{visual.label}</span>
           </a>)}</div>
       </div>
     </div>}
@@ -105,8 +107,10 @@ function Stepper({ campaign }: { campaign: ClientCampaign }) {
 function StageMessage({ campaign }: { campaign: ClientCampaign }) {
   if (campaign.stage === "approved") return <p>Your approved creative is saved in the archive. You can download it from the preview.</p>;
   if (campaign.stage === "review") return <p>I drafted a portrait ad around <strong>{campaign.variants.at(-1)?.angle.toLowerCase()}.</strong> Review the draft, edit the copy, or tell me what you’d like to change.</p>;
-  if (campaign.brand?.productLine) return <p>I’ve pulled together the brand signals and found product photography for the first creative.</p>;
-  return <p>I’ll look for product photos, brand cues, and source-backed selling points.</p>;
+  if (campaign.brand?.productLine) return <p>{campaign.assets.some((asset) => asset.kind === "screenshot")
+    ? "I captured the public website for the creative and pulled together the brand signals."
+    : "I’ve pulled together the brand signals and found product photography for the first creative."}</p>;
+  return <p>I’ll look for campaign imagery, brand cues, and source-backed selling points.</p>;
 }
 
 export function Studio() {
@@ -131,6 +135,7 @@ export function Studio() {
   const campaign = activeCampaign ?? initial;
   const selected = campaign.variants.find((item) => item.id === variantId)
     ?? campaign.variants.find((item) => item.id === campaign.approvedId) ?? campaign.variants.at(-1);
+  const screenshotCreative = campaign.assets.some((asset) => asset.id === selected?.photoId && asset.kind === "screenshot");
   const currentMode = campaign.mode === "demo";
   const title = campaign.brand?.name ?? campaign.domain;
   const canReview = ready && !busy && campaign.stage === "review" && Boolean(selected);
@@ -469,7 +474,7 @@ export function Studio() {
             <section className="panel preview-panel" aria-label="Ad preview">
               <header className="panel-header preview-header">
                 <span className="preview-icon"><Smartphone size={19} /></span>
-                <div><h2>Ad preview</h2><p>Portrait interstitial</p></div>
+                <div><h2>Ad preview</h2><p>{screenshotCreative ? "Uses a website screenshot" : "Portrait interstitial"}</p></div>
                 <span className="format-pill">9:16</span>
               </header>
               <div className="preview-canvas">
@@ -498,7 +503,7 @@ export function Studio() {
         </>}
 
         {view === "brands" && <div className="secondary-page">
-          <div className="page-heading"><div className="eyebrow"><span className="eyebrow-line" /> RESEARCH</div><h1>Brand kits</h1><p>Brand signals, source-backed claims, and product photography.</p></div>
+          <div className="page-heading"><div className="eyebrow"><span className="eyebrow-line" /> RESEARCH</div><h1>Brand kits</h1><p>Brand signals, source-backed claims, and creative assets.</p></div>
           <div className="secondary-grid">
             <div className="panel collection-list"><h2>Campaign brands</h2>
               {campaigns.map((item) => <button className={campaign.id === item.id ? "collection-active" : ""} key={item.id} disabled={busy}
