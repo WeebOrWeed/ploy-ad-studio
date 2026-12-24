@@ -85,7 +85,7 @@ export async function composeAd(photo: Buffer, brand: Brand, concept: Concept, g
     '</svg>');
 
   const background = generated ? await sharp(generated, { limitInputPixels: 30_000_000 }).rotate()
-    .resize(width, height, { fit: "cover" }).toBuffer() : atmosphere;
+    .resize(width, height, { fit: "cover" }).blur(20).toBuffer() : atmosphere;
   return sharp(background).composite([
     ...(generated ? [{ input: fade }] : []),
     { input: rounded, left: 60, top: photoTop },
