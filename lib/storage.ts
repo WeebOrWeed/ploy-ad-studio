@@ -28,9 +28,20 @@ async function localRead(owner: string, id: string): Promise<Campaign | null> {
 
 export async function listCampaigns(owner: string): Promise<Campaign[]> {
   if (db) {
-    const result = await db.from("campaigns").select("snapshot").eq("workspace", owner).order("updated_at", { ascending: false });
-    if (result.error) throw new Error("Could not load campaigns from Supabase.", { cause: result.error });
-    return result.data.map(({ snapshot }) => snapshot as Campaign);
+    const campaigns: Campaign[] = [];
+    const batch = 250;
+    let cursor: string | undefined;
+    for (;;) {
+      let query = db.from("campaigns").select("id,snapshot").eq("workspace", owner)
+        .is("snapshot->>deletedAt", null).order("id").limit(batch);
+      if (cursor) query = query.gt("id", cursor);
+      const result = await query;
+      if (result.error) throw new Error("Could not load campaigns from Supabase.", { cause: result.error });
+      campaigns.push(...result.data.map(({ snapshot }) => snapshot as Campaign));
+      if (result.data.length < batch) break;
+      cursor = result.data.at(-1)?.id;
+    }
+    return campaigns.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }
   const entries = await readdir(dirname(statePath(owner, demoId))).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return [];
@@ -38,16 +49,22 @@ export async function listCampaigns(owner: string): Promise<Campaign[]> {
   });
   const campaigns = await Promise.all(entries.filter((name) => name.endsWith(".json"))
     .map((name) => localRead(owner, name.slice(0, -5))));
-  return campaigns.filter((item): item is Campaign => Boolean(item)).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+  return campaigns.filter((item): item is Campaign => Boolean(item && !item.deletedAt))
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
 }
 
-export async function readCampaign(owner: string, id: string): Promise<Campaign | null> {
+async function loadCampaign(owner: string, id: string): Promise<Campaign | null> {
   if (db) {
     const result = await db.from("campaigns").select("snapshot").eq("workspace", owner).eq("id", id).maybeSingle();
     if (result.error) throw new Error("Could not read this campaign.", { cause: result.error });
     return result.data?.snapshot as Campaign ?? null;
   }
   return localRead(owner, id);
+}
+
+export async function readCampaign(owner: string, id: string): Promise<Campaign | null> {
+  const campaign = await loadCampaign(owner, id);
+  return campaign?.deletedAt ? null : campaign;
 }
 
 // Local operations are serialized inside the dev process. Supabase uses a database compare-and-swap.
@@ -80,11 +97,8 @@ export async function saveCampaign(owner: string, campaign: Campaign, expected: 
 }
 
 export async function ensureDemo(owner: string) {
-  const existing = await readCampaign(owner, demoId);
-  if (existing) return existing;
-  const seed = seedCampaign();
-  if (await saveCampaign(owner, seed, -1)) return seed;
-  return (await readCampaign(owner, demoId)) ?? seed;
+  // A deleted sample still marks this workspace as initialized.
+  if (!await loadCampaign(owner, demoId)) await saveCampaign(owner, seedCampaign(), -1);
 }
 
 export async function writeAsset(
@@ -118,8 +132,8 @@ export function assetUrl(key: string) {
 }
 
 export function toClient(campaign: Campaign): ClientCampaign {
-  const { notes, revision, lockUntil, ...fields } = campaign;
-  void notes; void revision; void lockUntil;
+  const { notes, revision, lockUntil, deletedAt, ...fields } = campaign;
+  void notes; void revision; void lockUntil; void deletedAt;
   return {
     ...fields,
     assets: fields.assets.filter((item) => item.kind === "photo" || item.kind === "logo")
@@ -134,7 +148,7 @@ export function summarize(campaign: Campaign): CampaignSummary {
   const latest = campaign.variants.find((variant) => variant.id === campaign.approvedId) ?? campaign.variants.at(-1);
   return {
     id: campaign.id, url: campaign.url, domain: campaign.domain, mode: campaign.mode,
-    stage: campaign.stage, updatedAt: campaign.updatedAt,
+    stage: campaign.stage, status: campaign.status, updatedAt: campaign.updatedAt,
     name: campaign.brand?.name ?? campaign.domain, variantCount: campaign.variants.length,
     image: latest ? assetUrl(latest.image) : undefined, approvedId: campaign.approvedId,
   };

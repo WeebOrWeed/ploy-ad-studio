@@ -36,6 +36,16 @@ export async function createCampaign(owner: string, input: string, forceDemo: bo
   return campaign;
 }
 
+export async function deleteCampaign(owner: string, id: string) {
+  const campaign = await readCampaign(owner, id);
+  if (!campaign) return;
+  if (campaign.status === "running" && (campaign.lockUntil ?? 0) > Date.now()) {
+    throw new Error("Wait for this campaign to finish updating before deleting it.");
+  }
+  if (await saveCampaign(owner, updated(campaign, { deletedAt: new Date().toISOString() }), campaign.revision)) return;
+  if (await readCampaign(owner, id)) throw new Error("The campaign changed. Try deleting it again.");
+}
+
 export async function changeStage(
   owner: string, initial: Campaign, action: "step" | "fallback" | "edit",
   progress: (message: string) => void, copy?: Pick<Concept, "headline" | "cta">,

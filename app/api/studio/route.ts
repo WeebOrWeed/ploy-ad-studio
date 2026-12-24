@@ -2,7 +2,8 @@ import { NextRequest, NextResponse } from "next/server";
 import { z } from "zod";
 import { getWorkspace, setWorkspace } from "@/lib/session";
 import { ensureDemo, listCampaigns, liveEnabled, readCampaign, summarize, toClient } from "@/lib/storage";
-import { changeStage, createCampaign, errorText, reviewCampaign } from "@/lib/workflow";
+import { changeStage, createCampaign, deleteCampaign, errorText, reviewCampaign } from "@/lib/workflow";
+import { demoId } from "@/lib/demo";
 import type { Stage, StudioEvent } from "@/lib/types";
 
 export const runtime = "nodejs";
@@ -13,6 +14,7 @@ const id = z.uuid();
 const stage = z.enum(["collect", "research", "idea", "generate"] satisfies Stage[]);
 const payload = z.discriminatedUnion("action", [
   z.object({ action: z.literal("create"), url: z.string().trim().max(500), demo: z.boolean().optional() }),
+  z.object({ action: z.literal("delete"), id }),
   z.object({ action: z.literal("step"), id, stage }),
   z.object({ action: z.literal("fallback"), id, stage: z.literal("generate") }),
   z.object({ action: z.literal("edit"), id, variantId: id.optional(),
@@ -24,12 +26,12 @@ const payload = z.discriminatedUnion("action", [
 export async function GET(request: NextRequest) {
   const owner = getWorkspace(request);
   try {
-    const demo = await ensureDemo(owner);
+    await ensureDemo(owner);
     const selected = request.nextUrl.searchParams.get("id");
-    const campaign = selected && id.safeParse(selected).success ? await readCampaign(owner, selected) : null;
     const all = await listCampaigns(owner);
+    const campaign = all.find((item) => item.id === (selected ?? demoId)) ?? all[0];
     return setWorkspace(NextResponse.json({
-      campaign: toClient(campaign ?? demo), campaigns: all.map(summarize), liveEnabled,
+      campaign: campaign ? toClient(campaign) : null, campaigns: all.map(summarize), liveEnabled,
     }, { headers: { "Cache-Control": "private, no-store" } }), owner);
   } catch (error) {
     console.error("Studio load failed", error);
@@ -59,6 +61,10 @@ export async function POST(request: NextRequest) {
     if (data.action === "create") {
       const campaign = await createCampaign(owner, data.url, Boolean(data.demo));
       return reply({ campaign: toClient(campaign) }, 201);
+    }
+    if (data.action === "delete") {
+      await deleteCampaign(owner, data.id);
+      return reply({ deleted: true });
     }
     const campaign = await readCampaign(owner, data.id);
     if (!campaign) return reply({ error: "Campaign not found." }, 404);

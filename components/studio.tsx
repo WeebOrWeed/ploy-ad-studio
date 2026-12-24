@@ -4,7 +4,7 @@ import Image from "next/image";
 import {
   ArrowDownToLine, ArrowDownRight, ArrowLeft, ArrowRight, ArrowUp, ArrowUpRight, Check, ChevronRight,
   CircleAlert, FolderOpen, Globe2, Images, LayoutGrid, Link2, LoaderCircle, Maximize2, Menu,
-  MousePointer2, Palette, Pencil, Plus, RefreshCw, Smartphone, Sparkles, WandSparkles, X,
+  MousePointer2, Palette, Pencil, Plus, RefreshCw, Smartphone, Sparkles, Trash2, WandSparkles, X,
 } from "lucide-react";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { Conversation, ConversationContent } from "@/components/ai-elements/conversation";
@@ -12,15 +12,15 @@ import { demoId, demoUrl, seedCampaign } from "@/lib/demo";
 import { stageNames } from "@/lib/presentation";
 import type { CampaignSummary, ClientCampaign, StudioEvent, Variant } from "@/lib/types";
 
-type View = "campaign" | "brands" | "archive";
+type View = "campaigns" | "campaign" | "brands" | "archive";
 type Dialog = "new" | "edit" | "preview" | null;
-type Workspace = { campaign: ClientCampaign; campaigns: CampaignSummary[]; liveEnabled: boolean };
+type Workspace = { campaign: ClientCampaign | null; campaigns: CampaignSummary[]; liveEnabled: boolean };
 const seed = seedCampaign();
 const initial = {
   ...seed, variants: seed.variants.map((item) => ({ ...item, createdAt: "" })), createdAt: "", updatedAt: "",
 };
 const sample: CampaignSummary = {
-  id: demoId, name: "Loopy Cases", stage: "review", domain: initial.domain, url: demoUrl,
+  id: demoId, name: "Loopy Cases", stage: "review", status: "ready", domain: initial.domain, url: demoUrl,
   updatedAt: "", mode: "demo", variantCount: 1, image: initial.variants[0].image,
 };
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -110,10 +110,11 @@ function StageMessage({ campaign }: { campaign: ClientCampaign }) {
 }
 
 export function Studio() {
-  const [campaign, setCampaign] = useState<ClientCampaign>(initial);
+  const [activeCampaign, setCampaign] = useState<ClientCampaign | null>(initial);
   const [campaigns, setCampaigns] = useState<CampaignSummary[]>([sample]);
   const [view, setView] = useState<View>("campaign");
   const [dialog, setDialog] = useState<Dialog>(null);
+  const [deletion, setDeletion] = useState<Pick<CampaignSummary, "id" | "name"> | null>(null);
   const [mobileNav, setMobileNav] = useState(false);
   const [ready, setReady] = useState(false);
   const [live, setLive] = useState(false);
@@ -127,6 +128,7 @@ export function Studio() {
   const [variantId, setVariantId] = useState<string>();
   const locked = useRef(false);
 
+  const campaign = activeCampaign ?? initial;
   const selected = campaign.variants.find((item) => item.id === variantId)
     ?? campaign.variants.find((item) => item.id === campaign.approvedId) ?? campaign.variants.at(-1);
   const currentMode = campaign.mode === "demo";
@@ -138,12 +140,18 @@ export function Studio() {
   const showChatProgress = busy && !["review", "approved"].includes(campaign.stage);
   const latestFeedback = campaign.pendingFeedback ?? campaign.variants.at(-1)?.feedback;
 
+  function clearCampaign() {
+    setCampaign(null);
+    setVariantId(undefined);
+    localStorage.removeItem("ploy-current-campaign");
+  }
+
   function accept(next: ClientCampaign, resetVariant = true) {
     setCampaign(next);
     if (resetVariant) setVariantId(undefined);
     localStorage.setItem("ploy-current-campaign", next.id);
     const recent: CampaignSummary = {
-      id: next.id, domain: next.domain, url: next.url, stage: next.stage, mode: next.mode, updatedAt: next.updatedAt,
+      id: next.id, domain: next.domain, url: next.url, stage: next.stage, status: next.status, mode: next.mode, updatedAt: next.updatedAt,
       name: next.brand?.name ?? next.domain, variantCount: next.variants.length,
       image: (next.variants.find((variant) => variant.id === next.approvedId) ?? next.variants.at(-1))?.image, approvedId: next.approvedId,
     };
@@ -161,16 +169,25 @@ export function Studio() {
     setReady(true);
     setCampaigns(data.campaigns);
     setLive(data.liveEnabled);
-    accept(data.campaign);
+    if (data.campaign) accept(data.campaign);
+    else {
+      clearCampaign();
+      setView((current) => current === "campaign" ? "campaigns" : current);
+    }
     return data.campaign;
   }
 
-  async function mutate(body: object) {
+  async function post<T>(body: object): Promise<T> {
     const response = await fetch("/api/studio", {
       method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
     });
-    const data = await response.json() as { campaign?: ClientCampaign; error?: string };
-    if (!response.ok || !data.campaign) throw new Error(data.error || "Could not save your changes.");
+    const data = await response.json() as T & { error?: string };
+    if (!response.ok) throw new Error(data.error || "Could not save your changes.");
+    return data;
+  }
+
+  async function mutate(body: object) {
+    const data = await post<{ campaign: ClientCampaign }>(body);
     accept(data.campaign);
     return data.campaign;
   }
@@ -206,9 +223,9 @@ export function Studio() {
     return result;
   }
 
-  async function run(next: ClientCampaign, retry = false, fallback = false) {
+  async function run(next: ClientCampaign | null, retry = false, fallback = false) {
     let first = true;
-    while (next.stage !== "review" && next.stage !== "approved") {
+    while (next && next.stage !== "review" && next.stage !== "approved") {
       if (next.status === "failed" && !(first && retry)) return;
       setProgress(stageNames[next.stage]);
       const result = await stream({ action: first && fallback ? "fallback" : "step", id: next.id, stage: next.stage });
@@ -245,9 +262,17 @@ export function Studio() {
   }, []);
 
   function openCampaign(id: string) {
-    setView("campaign");
     setMobileNav(false);
-    void perform(async () => { await run(await workspace(id)); });
+    void perform(async () => {
+      const next = await workspace(id);
+      if (next?.id !== id) {
+        setView("campaigns");
+        throw new Error("This campaign is no longer available.");
+      }
+      setView("campaign");
+      setFeedback("");
+      await run(next);
+    });
   }
 
   function navigate(target: View) {
@@ -268,6 +293,24 @@ export function Studio() {
   }
 
   function showNew() { setError(""); setUrl(""); setDialog("new"); }
+
+  function confirmDeletion(item: Pick<CampaignSummary, "id" | "name">) {
+    setError("");
+    setDeletion(item);
+  }
+
+  function removeCampaign(event: FormEvent) {
+    event.preventDefault();
+    if (!deletion) return;
+    const { id } = deletion;
+    void perform(async () => {
+      await post({ action: "delete", id });
+      setCampaigns((items) => items.filter((item) => item.id !== id));
+      if (activeCampaign?.id === id) clearCampaign();
+      setDeletion(null);
+      setView("campaigns");
+    });
+  }
 
   function review(action: "feedback" | "approve" | "reopen", note?: string) {
     if (action === "feedback" && !note?.trim()) return;
@@ -296,13 +339,13 @@ export function Studio() {
   return <div className="studio">
     {mobileNav && <button className="nav-scrim" aria-label="Close navigation" onClick={() => setMobileNav(false)} />}
     <aside className={"sidebar " + (mobileNav ? "sidebar-visible" : "")}>
-      <button className="wordmark" onClick={() => navigate("campaign")} aria-label="Ploy Ad Studio">
+      <button className="wordmark" onClick={() => navigate("campaigns")} aria-label="Ploy Ad Studio">
         <span className="wordmark-symbol"><PloyMark size={26} /></span><span>Ploy <em>Ad Studio</em></span>
       </button>
       <button className="button sidebar-new" onClick={showNew}><Plus size={17} /> New campaign</button>
       <span className="sidebar-label">Workspace</span>
       <nav aria-label="Workspace">
-        <button className={view === "campaign" ? "nav-active" : ""} onClick={() => navigate("campaign")}><LayoutGrid size={18} /> Campaigns</button>
+        <button className={view === "campaign" || view === "campaigns" ? "nav-active" : ""} onClick={() => navigate("campaigns")}><LayoutGrid size={18} /> Campaigns</button>
         <button className={view === "brands" ? "nav-active" : ""} onClick={() => navigate("brands")}><Palette size={18} /> Brand kits</button>
         <button className={view === "archive" ? "nav-active" : ""} onClick={() => navigate("archive")}><FolderOpen size={18} /> Archive</button>
       </nav>
@@ -321,8 +364,8 @@ export function Studio() {
       <header className="topbar">
         <button className="icon-button mobile-menu" aria-label="Open navigation" onClick={() => setMobileNav(true)}><Menu size={21} /></button>
         <div className="breadcrumb"><LayoutGrid size={16} /><span>Workspace</span><ChevronRight size={14} />
-          <button onClick={() => navigate(view)}>{view === "campaign" ? "Campaigns" : view === "brands" ? "Brand kits" : "Archive"}</button>
-          {view === "campaign" && <><ChevronRight size={14} /><strong>{title}</strong></>}
+          <button onClick={() => navigate(view === "campaign" ? "campaigns" : view)}>{view === "brands" ? "Brand kits" : view === "archive" ? "Archive" : "Campaigns"}</button>
+          {view === "campaign" && activeCampaign && <><ChevronRight size={14} /><strong>{title}</strong></>}
         </div>
         <div className="top-status"><span className={busy ? "signal signal-working" : "signal"} />
           <span>{busy ? "Working" : ready ? "Workspace synced" : error ? "Connection unavailable" : "Connecting"}</span></div>
@@ -331,11 +374,37 @@ export function Studio() {
       <div className="main-content">
         {error && <div className="alert global-alert" role="alert"><CircleAlert size={18} /><span>{error}</span>
           {!ready && <button className="text-button" onClick={() => perform(async () => { await run(await workspace()); })}>Reconnect</button>}
-          {ready && !busy && !failed && campaign.stage !== "review" && campaign.stage !== "approved" &&
+          {view === "campaign" && activeCampaign && ready && !busy && !failed && campaign.stage !== "review" && campaign.stage !== "approved" &&
             <button className="text-button" onClick={() => perform(() => run(campaign))}>Resume</button>}
           <button className="icon-button" aria-label="Dismiss error" onClick={() => setError("")}><X size={16} /></button></div>}
 
-        {view === "campaign" && <>
+        {view === "campaigns" && <div className="secondary-page">
+          <div className="page-head campaign-list-head">
+            <div className="page-heading"><h1>Campaigns</h1><p>{campaigns.length} {campaigns.length === 1 ? "campaign" : "campaigns"}</p></div>
+            <button className="button primary" onClick={showNew}><Plus size={16} /> New campaign</button>
+          </div>
+          {campaigns.length ? <ul className="panel campaign-list" aria-label="All campaigns">
+            {campaigns.map((item) => <li className="campaign-row" key={item.id}>
+              <button className="campaign-open" onClick={() => openCampaign(item.id)} disabled={busy}>
+                <span className="campaign-thumb">
+                  {item.image ? <Image unoptimized width={36} height={48} src={item.image} alt="" /> : <LayoutGrid size={17} />}
+                </span>
+                <span className="campaign-row-title"><strong>{item.name}</strong>
+                  <small>{item.mode === "demo" ? "Sample campaign" : item.url.replace(/^https?:\/\/(www\.)?/, "").replace(/\/$/, "")}</small></span>
+                {item.updatedAt && <time dateTime={item.updatedAt}>
+                  {new Date(item.updatedAt).toLocaleString(undefined, { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" })}
+                </time>}
+                <span className={"status-badge " + (item.stage === "approved" ? "approved" : "")}>
+                  {item.status === "failed" ? "Needs attention" : item.stage === "approved" ? "Approved" : item.stage === "review" ? "In review" : "In progress"}
+                </span>
+              </button>
+              <button className="icon-button delete-icon" onClick={() => confirmDeletion(item)} disabled={!ready || busy}
+                aria-label={"Delete " + item.name} title={"Delete " + item.name}><Trash2 size={17} /></button>
+            </li>)}
+          </ul> : <div className="panel empty-list"><LayoutGrid size={28} /><p>No campaigns yet. Start with a store or product URL.</p></div>}
+        </div>}
+
+        {view === "campaign" && activeCampaign && <>
           <div className="page-head">
             <div className="page-heading">
               <div className="eyebrow"><span className="eyebrow-line" /> CREATIVE STUDIO</div>
@@ -346,6 +415,8 @@ export function Studio() {
               {currentMode && <span className="status-badge sample-badge">Sample campaign</span>}
               <span className={"status-badge " + (approved ? "approved" : "")}><span />
                 {approved ? "Approved" : campaign.stage === "review" ? "In review" : failed ? "Needs attention" : "In progress"}</span>
+              <button className="icon-button delete-icon" onClick={() => confirmDeletion({ id: campaign.id, name: title })}
+                disabled={!ready || busy} aria-label={"Delete " + title} title={"Delete " + title}><Trash2 size={17} /></button>
             </div>
           </div>
           <Stepper campaign={campaign} />
@@ -434,9 +505,10 @@ export function Studio() {
                 onClick={() => perform(async () => { await workspace(item.id); })}>
                 <span className="brand-icon"><Palette size={16} /></span><span><strong>{item.name}</strong><small>{item.domain}</small></span><ChevronRight size={16} /></button>)}
             </div>
-            {campaign.brand ? <BrandCard campaign={campaign} expanded /> : <div className="panel empty-list"><Palette size={24} /><p>This campaign hasn’t finished researching the brand yet.</p></div>}
+            {activeCampaign?.brand ? <BrandCard campaign={activeCampaign} expanded /> : <div className="panel empty-list"><Palette size={24} />
+              <p>{activeCampaign ? "This campaign hasn’t finished researching the brand yet." : "Select a campaign to view its brand kit."}</p></div>}
           </div>
-          <button className="button secondary return-button" onClick={() => openCampaign(campaign.id)} disabled={busy}><ArrowLeft size={16} /> Back to campaign</button>
+          {activeCampaign && <button className="button secondary return-button" onClick={() => openCampaign(campaign.id)} disabled={busy}><ArrowLeft size={16} /> Back to campaign</button>}
         </div>}
 
         {view === "archive" && <div className="secondary-page">
@@ -452,6 +524,17 @@ export function Studio() {
         </div>}
       </div>
     </main>
+
+    {deletion && <Modal label="Delete campaign" close={() => { if (!busy) setDeletion(null); }}>
+      <p className="dialog-description">Remove <strong>{deletion.name}</strong> and its ad variants from this workspace?</p>
+      <form onSubmit={removeCampaign}>
+        {error && <p className="field-error" role="alert">{error}</p>}
+        <div className="dialog-actions">
+          <button className="button secondary" type="button" autoFocus disabled={busy} onClick={() => setDeletion(null)}>Cancel</button>
+          <button className="button danger" disabled={busy}><Trash2 size={16} /> Delete campaign</button>
+        </div>
+      </form>
+    </Modal>}
 
     {dialog === "new" && <Modal label="New campaign" close={() => setDialog(null)}>
       <p className="dialog-description">Start with a storefront or product page. The assistant will research the brand and draft your first portrait ad.</p>

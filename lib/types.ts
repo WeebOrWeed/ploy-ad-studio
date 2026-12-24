@@ -48,6 +48,7 @@ export type Campaign = {
   mode: "demo" | "live";
   createdAt: string;
   updatedAt: string;
+  deletedAt?: string;
   stage: Stage;
   status: "ready" | "running" | "failed";
   revision: number;
@@ -64,13 +65,13 @@ export type Campaign = {
   approvedId?: string;
   approvedAt?: string;
 };
-export type CampaignSummary = Pick<Campaign, "id" | "domain" | "url" | "mode" | "stage" | "updatedAt"> & {
+export type CampaignSummary = Pick<Campaign, "id" | "domain" | "url" | "mode" | "stage" | "status" | "updatedAt"> & {
   name: string;
   variantCount: number;
   image?: string;
   approvedId?: string;
 };
-export type ClientCampaign = Omit<Campaign, "notes" | "revision" | "lockUntil">;
+export type ClientCampaign = Omit<Campaign, "notes" | "revision" | "lockUntil" | "deletedAt">;
 export type StudioEvent =
   | { type: "progress"; message: string }
   | { type: "campaign"; campaign: ClientCampaign }
